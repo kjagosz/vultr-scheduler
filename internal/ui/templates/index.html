@@ -1,0 +1,408 @@
+{{define "index.html"}}
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>Vultr Scheduler</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"/>
+    <style>
+        .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+        .col-inst{min-width:240px}
+        .col-status{min-width:160px}
+        .col-action{min-width:120px}
+        .col-last{min-width:180px}
+        .col-next{min-width:140px}
+        .col-enabled{min-width:90px}
+        .col-ops{min-width:180px}
+        .badge-wide{display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+        .text-nowrap{white-space:nowrap}
+    </style>
+</head>
+<body>
+<nav class="navbar navbar-expand-lg bg-body-tertiary mb-3">
+    <div class="container-fluid">
+        <span class="navbar-brand">Vultr Scheduler</span>
+        <div class="ms-auto">
+            <a href="/config/export" class="btn btn-sm btn-outline-secondary">Export JSON</a>
+            <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#importModal">Import JSON</button>
+        </div>
+    </div>
+</nav>
+
+<div class="container pb-5">
+    <div class="mb-3 d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">Schedules</h5>
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#editModal" data-mode="create">New schedule</button>
+    </div>
+
+    <div class="card"><div class="card-body">
+        <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead>
+                <tr>
+                    <th class="col-inst">Instance</th>
+                    <th>TZ</th>
+                    <th class="col-action">Action</th>
+                    <th class="col-status">State</th>
+                    <th class="col-last">Last snapshot</th>
+                    <th>Next transition</th>
+                    <th class="col-enabled">Enabled</th>
+                    <th class="col-ops">Ops</th>
+                </tr>
+                </thead>
+                <tbody>
+                {{range .Schedules}}
+                <tr>
+                    <td>
+                        <div class="fw-semibold text-truncate" title="{{.Label}}">{{.Label}}</div>
+                        <div class="small text-secondary mono">{{range .Windows}}<div>{{.Days}} | {{.Start}} → {{.End}}</div>{{end}}</div>
+                    </td>
+                    <td class="small mono">{{.TimeZone}}</td>
+                    <td class="small mono">{{.Action}}</td>
+                    <td class="small">
+                        <div class="mb-1">
+                            <span class="badge badge-wide inst-badge" data-bs-toggle="tooltip" title="Instance status returned by Vultr API">{{.InstanceStatus}}</span>
+                        </div>
+                        <div>
+                <span class="badge bg-info text-dark badge-wide runtime-badge" data-inst="{{.InstanceID}}" data-status="{{.RuntimeStatus}}" data-bs-toggle="tooltip" title="">
+                  {{if .RuntimeStatus}}{{.RuntimeStatus}}{{else}}—{{end}}
+                </span>
+                        </div>
+                    </td>
+                    <td class="small">
+                        {{if .LastSnapshotAt}}
+                        <div>{{.LastSnapshotAt}}</div>
+                        <div class="text-secondary"><span class="dur" data-seconds="{{.LastSnapshotSec}}"></span></div>
+                        {{else}}<span class="text-secondary">—</span>{{end}}
+                    </td>
+                    <td class="small mono"><span class="next" data-inst="{{.InstanceID}}">—</span></td>
+                    <td>
+                        <form method="post" action="/toggle">
+                            <input type="hidden" name="instance_id" value="{{.InstanceID}}"/>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" name="enabled" onchange="this.form.submit()" {{if .Enabled}}checked{{end}}>
+                            </div>
+                        </form>
+                    </td>
+                    <td>
+                        <div class="btn-group btn-group-sm">
+                            <button class="btn btn-outline-light" data-bs-toggle="modal" data-bs-target="#editModal" data-mode="edit" data-schedule='{{json .}}'>Details</button>
+                            <form method="post" action="/actions/force-now" class="d-inline">
+                                <input type="hidden" name="instance_id" value="{{.InstanceID}}"/>
+                                <input type="hidden" name="action" value="wake"/>
+                                <button class="btn btn-outline-success">Wake</button>
+                            </form>
+                            <form method="post" action="/actions/force-now" class="d-inline">
+                                <input type="hidden" name="instance_id" value="{{.InstanceID}}"/>
+                                <input type="hidden" name="action" value="sleep"/>
+                                <button class="btn btn-outline-warning">Sleep</button>
+                            </form>
+                            <form method="post" action="/delete" class="d-inline" onsubmit="return confirm('Delete schedule?')">
+                                <input type="hidden" name="instance_id" value="{{.InstanceID}}"/>
+                                <button class="btn btn-outline-danger">Delete</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {{else}}
+                <tr><td colspan="7" class="text-secondary">No schedules yet.</td></tr>
+                {{end}}
+                </tbody>
+            </table>
+        </div>
+    </div></div>
+
+    <!-- Hidden create/update form used by modal -->
+    <form method="post" action="/save" id="schedule-form" class="d-none">
+        <input type="hidden" name="instance_id" id="f_instance_id"/>
+        <input type="hidden" name="time_zone" id="f_time_zone"/>
+        <input type="hidden" name="sleep_action" id="f_sleep_action"/>
+        <input type="hidden" name="windows_json" id="f_windows_json"/>
+    </form>
+</div>
+
+<!-- Details/Edit Modal -->
+<div class="modal fade" id="editModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="editTitle">Schedule</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-12">
+                        <label class="form-label">Instance</label>
+                        <select id="m_instance" class="form-select">
+                            {{range .Instances}}
+                            <option value="{{.ID}}">{{.Label}} ({{.ID}}) — {{.Region}}/{{.Plan}}</option>
+                            {{end}}
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Time zone</label>
+                        <input id="m_tz" class="form-control" value="Europe/Warsaw"/>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Sleep action</label>
+                        <select id="m_action" class="form-select">
+                            <option value="destroy">Snapshot → prune → destroy</option>
+                            <option value="stop+snapshot">Snapshot → prune → stop</option>
+                            <option value="stop">Stop (no snapshot/destroy)</option>
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <div class="d-flex align-items-center justify-content-between mb-2">
+                            <h6 class="mb-0">Windows</h6>
+                            <button class="btn btn-sm btn-outline-primary" type="button" onclick="addWin()">Add window</button>
+                        </div>
+                        <div id="m_windows" class="mb-2"></div>
+                        <div class="form-text">Days: <code>*</code>, <code>1-5</code>, <code>6,0</code>. Time in HH:MM. Overnight supported.</div>
+                    </div>
+                    <div class="col-12">
+                        <div><span class="badge inst-badge" id="m_inst_status"></span></div>
+                        <div class="mt-1">
+                            <span class="badge bg-info text-dark badge-wide runtime-badge" id="m_runtime" data-status=""></span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                <button class="btn btn-primary" id="m_save">Save</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Import Modal -->
+<div class="modal fade" id="importModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Import schedules (JSON)</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <textarea id="importText" class="form-control" rows="8" placeholder='[ {"instance_id":"...", ...} ]'></textarea>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+                <button class="btn btn-primary" id="importBtn">Import</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    // Enable tooltips
+    const tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'))
+    tooltipTriggerList.map(function (el) { return new bootstrap.Tooltip(el) })
+
+    // Human readable duration (e.g., 1h 30s)
+    function humanDur(sec){
+        sec = parseInt(sec||0, 10);
+        const h = Math.floor(sec/3600); sec%=3600; const m=Math.floor(sec/60); const s=sec%60;
+        let out=[]; if(h) out.push(h+"h"); if(m) out.push(m+"m"); if(s||out.length===0) out.push(s+"s");
+        return out.join(" ");
+    }
+    document.querySelectorAll('.dur').forEach(el=>{
+        const s = el.getAttribute('data-seconds');
+        el.textContent = humanDur(s);
+    });
+
+    // Runtime status tooltips
+    const statusHints = {
+        "ensure-running":"Verifying instance exists and is running.",
+        "starting":"Sending start request to instance.",
+        "running":"Instance is reported active.",
+        "stopping":"Sending halt to instance.",
+        "stopped":"Instance halted.",
+        "sleep in progress":"Preparing to snapshot and stop/destroy (per policy).",
+        "restoring":"Creating a new instance from the latest snapshot.",
+        "snapshot in progress":"Snapshot creation submitted and waiting to complete.",
+        "snapshot complete":"Snapshot finished successfully.",
+        "prune-snapshots":"Deleting older snapshots (keeping the newest).",
+        "slept (destroyed)":"Instance destroyed after snapshot (policy: destroy).",
+        "error":"Last action failed—check logs or Notifications."
+    };
+    document.querySelectorAll('.runtime-badge').forEach(el=>{
+        const s = (el.getAttribute('data-status')||'').toLowerCase();
+        const tip = statusHints[s] || '—';
+        el.setAttribute('title', tip);
+        new bootstrap.Tooltip(el);
+    });
+
+    // Modal / Edit logic
+    const editModal = document.getElementById('editModal');
+    const mTitle = document.getElementById('editTitle');
+    const mInst = document.getElementById('m_instance');
+    const mTZ = document.getElementById('m_tz');
+    const mAct = document.getElementById('m_action');
+    const mWins = document.getElementById('m_windows');
+    const mSave = document.getElementById('m_save');
+    const mInstStatus = document.getElementById('m_inst_status');
+    const mRuntime = document.getElementById('m_runtime');
+
+    function addWin(pref){
+        const w = pref || {days:'1-5', start:'08:00', end:'20:00'};
+        const row = document.createElement('div');
+        row.className = 'row g-2 align-items-end mb-1';
+        row.innerHTML = `
+      <div class="col-4"><label class="form-label">Days</label><input class="form-control" data-k="days" value="${w.days}"></div>
+      <div class="col-3"><label class="form-label">Start</label><input class="form-control" data-k="start" value="${w.start}" placeholder="HH:MM"></div>
+      <div class="col-3"><label class="form-label">End</label><input class="form-control" data-k="end" value="${w.end}" placeholder="HH:MM"></div>
+      <div class="col-2 text-end"><button type="button" class="btn btn-outline-danger" onclick="this.closest('.row').remove()">Remove</button></div>`;
+        mWins.appendChild(row);
+    }
+
+    editModal.addEventListener('show.bs.modal', function (event) {
+        const btn = event.relatedTarget;
+        const mode = btn.getAttribute('data-mode') || 'edit';
+        mWins.innerHTML = '';
+        if (mode === 'create') {
+            mTitle.textContent = 'New schedule';
+            mInst.selectedIndex = 0; mTZ.value = 'Europe/Warsaw'; mAct.value='destroy';
+            addWin({days:'1-5', start:'08:00', end:'20:00'});
+            addWin({days:'6,0', start:'10:00', end:'18:00'});
+            mInstStatus.textContent=''; mRuntime.textContent='';
+            mSave.onclick = saveModal;
+            return;
+        }
+        mTitle.textContent = 'Schedule details';
+        const raw = btn.getAttribute('data-schedule');
+        const s = JSON.parse(raw);
+        // Fill fields
+        for (let i=0;i<mInst.options.length;i++){ if(mInst.options[i].value===s.instance_id){mInst.selectedIndex=i;break;} }
+        mTZ.value = s.time_zone || 'Europe/Warsaw';
+        mAct.value = s.action || 'destroy';
+        (s.windows||[]).forEach(w => addWin({days:w.days, start:w.start, end:w.end}));
+        const ist = s.instance_status || '';
+        const rst = s.runtime_status || '';
+        if (typeof setInstanceBadge === 'function') {
+            setInstanceBadge(mInstStatus, ist);
+        } else {
+            mInstStatus.textContent = ist;
+        }
+        if (typeof setRuntimeBadge === 'function') {
+            setRuntimeBadge(mRuntime, rst);
+        } else {
+            mRuntime.textContent = rst;
+        }
+        mSave.onclick = saveModal;
+    });
+
+    function serializeWins(){
+        const rows = mWins.querySelectorAll('.row');
+        const out = [];
+        rows.forEach(r=>{
+            const days=r.querySelector('[data-k="days"]').value.trim();
+            const start=r.querySelector('[data-k="start"]').value.trim();
+            const end=r.querySelector('[data-k="end"]').value.trim();
+            if(days&&start&&end) out.push({days,start,end});
+        });
+        return out;
+    }
+
+    function saveModal(){
+        // push into hidden form and submit
+        document.getElementById('f_instance_id').value = mInst.value;
+        document.getElementById('f_time_zone').value = mTZ.value.trim() || 'Europe/Warsaw';
+        document.getElementById('f_sleep_action').value = mAct.value;
+        document.getElementById('f_windows_json').value = JSON.stringify(serializeWins());
+        document.getElementById('schedule-form').submit();
+    }
+
+    // Import JSON
+    document.getElementById('importBtn').addEventListener('click', async ()=>{
+        const txt = document.getElementById('importText').value;
+        try{
+            const res = await fetch('/config/import', {method:'POST', headers:{'Content-Type':'application/json'}, body:txt});
+            if(!res.ok){ alert('Import failed: '+res.status); return; }
+            location.reload();
+        }catch(e){ alert('Import error: '+e); }
+    });
+</script>
+<script>
+    function setRuntimeBadge(el, status){
+        const cls = {
+            running: 'bg-success',
+            'ensure-running': 'bg-secondary',
+            starting: 'bg-warning text-dark',
+            'sleep in progress': 'bg-warning text-dark',
+            stopping: 'bg-warning text-dark',
+            stopped: 'bg-secondary',
+            restoring: 'bg-warning text-dark',
+            'snapshot in progress': 'bg-warning text-dark',
+            'snapshot complete': 'bg-primary',
+            'prune-snapshots': 'bg-secondary',
+            'slept (destroyed)': 'bg-secondary',
+            error: 'bg-danger'
+        };
+
+        el.className = 'badge badge-wide runtime-badge';
+        const add = cls[(status||'').toLowerCase()] || 'bg-info text-dark';
+        add.split(' ').forEach(c=> el.classList.add(c));
+        el.textContent = status || '—';
+        const tip = statusHints[(status||'').toLowerCase()] || '—';
+        el.setAttribute('title', tip);
+    }
+
+    function setInstanceBadge(el, status){
+        const map = {
+            active: 'bg-success',
+            running: 'bg-success',
+            ok: 'bg-success',
+            stopped: 'bg-secondary',
+            halted: 'bg-secondary',
+            snapshot: 'bg-warning text-dark',
+            locked: 'bg-warning text-dark',
+            pending: 'bg-warning text-dark',
+            rebuilding: 'bg-warning text-dark',
+            installing: 'bg-warning text-dark',
+            absent: 'bg-dark',
+            error: 'bg-danger'
+        };
+        const raw = (status || '').toString();
+        const low = raw.toLowerCase();
+        let cls = map[low] || 'bg-info text-dark';
+        if (low.includes('snapshot')) {
+            cls = 'bg-warning text-dark';
+        }
+        el.className = 'badge badge-wide inst-badge';
+        cls.split(' ').forEach(c => el.classList.add(c));
+        el.textContent = raw || '—';
+    }
+
+    async function refreshStatus(){
+        try{
+            const res = await fetch('/api/status');
+            if(!res.ok) return;
+            const data = await res.json();
+            data.forEach(s => {
+                const rb = document.querySelector('.runtime-badge[data-inst="'+s.instance_id+'"]');
+                if (rb) { setRuntimeBadge(rb, s.runtime_status); }
+                const row = rb ? rb.closest('tr') : null;
+                if (row){
+                    const instBadge = row.querySelector('.inst-badge');
+                    if (instBadge){ setInstanceBadge(instBadge, s.instance_status); }
+                    const durEl = row.querySelector('.dur');
+                    if (durEl){ durEl.textContent = humanDur(s.last_snapshot_sec); }
+                }
+
+                const nextEl = document.querySelector('.next[data-inst="'+s.instance_id+'"]');
+                if (nextEl){
+                    const sec = s.next_transition_sec;
+                    nextEl.textContent = (sec && sec>0) ? humanDur(sec) : '—';
+                }
+            });
+        }catch(e){ /* ignore */ }
+    }
+    refreshStatus();
+    setInterval(refreshStatus, 2000);
+</script>
+</body>
+</html>
+{{end}}

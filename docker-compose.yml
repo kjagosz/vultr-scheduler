@@ -1,0 +1,14 @@
+version: "3.9"
+services:
+  scheduler:
+    build: .
+    image: vultr-scheduler:latest
+    container_name: vultr-scheduler
+    restart: unless-stopped
+    environment:
+      - VULTR_API_KEY=${VULTR_API_KEY}
+      - NTFY_URL=${NTFY_URL}
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
